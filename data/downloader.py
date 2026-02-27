@@ -43,6 +43,11 @@ from config.settings import (
 
 logger.add("logs/downloader.log", rotation="10 MB")
 
+# Session refresh configuration
+MAX_CONSECUTIVE_ERRORS = 5   # refresh session after this many consecutive failures
+MAX_SESSION_REFRESHES = 3    # max refreshes before giving up on refresh strategy
+SESSION_REFRESH_WAIT = 5     # seconds to wait after creating a new session
+
 
 def get_trading_days(start: date, end: date) -> list[date]:
     """Generate all weekdays (Mon-Fri) in the date range."""
@@ -128,11 +133,19 @@ def download_all_bhav_copies(start: date, end: date):
     downloaded = 0
     skipped = 0
     failed = 0
+    consecutive_errors = 0
+    session_refreshes = 0
 
-    for d in tqdm(days, desc="Downloading bhav copies"):
+    i = 0
+    pbar = tqdm(total=len(days), desc="Downloading bhav copies")
+
+    while i < len(days):
+        d = days[i]
         result = download_bhav_copy(d, session)
+
         if result:
             downloaded += 1
+            consecutive_errors = 0  # reset on any success
         else:
             # Check if it was already downloaded
             csv_filename = f"fo{d.strftime('%d%b%Y').upper()}bhav.csv"
@@ -140,14 +153,46 @@ def download_all_bhav_copies(start: date, end: date):
                 skipped += 1
             else:
                 failed += 1
+                consecutive_errors += 1
+
+            # Refresh session if too many consecutive errors
+            if (consecutive_errors >= MAX_CONSECUTIVE_ERRORS
+                    and session_refreshes < MAX_SESSION_REFRESHES):
+                session_refreshes += 1
+                logger.warning(
+                    f"Session refresh #{session_refreshes}: "
+                    f"{consecutive_errors} consecutive errors detected "
+                    f"(last failed date: {d}). Creating new session."
+                )
+                session.close()
+                session = requests.Session()
+                consecutive_errors = 0
+
+                # Undo the failed count — we will retry this date
+                failed -= 1
+
+                # Wait before retrying with fresh session
+                time.sleep(SESSION_REFRESH_WAIT)
+                logger.info(
+                    f"Retrying from {d} with fresh session "
+                    f"(refresh {session_refreshes}/{MAX_SESSION_REFRESHES})"
+                )
+                # Retry the same date — do not advance i
+                continue
+
+        i += 1
+        pbar.update(1)
 
         # Rate limiting — be nice to NSE
         time.sleep(1.5)
 
+    pbar.close()
+
     logger.info(
         f"Done. Downloaded: {downloaded}, "
         f"Already had: {skipped}, "
-        f"Failed/holidays: {failed}"
+        f"Failed/holidays: {failed} | "
+        f"Session refreshes: {session_refreshes}"
     )
 
 
