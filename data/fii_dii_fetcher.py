@@ -27,6 +27,7 @@ from tqdm import tqdm
 from loguru import logger
 
 from config.settings import DB_PATH, HIST_START, HIST_END, NSE_HEADERS
+from db.checkpoint import get_checkpoint, set_checkpoint
 
 
 # NSE Participant-wise OI URL pattern
@@ -124,13 +125,25 @@ def download_participant_oi(d: date, session: requests.Session) -> pd.DataFrame 
 
 
 def fetch_all_fii_dii():
-    """Fetch FII/DII data for full historical range."""
-    days = get_trading_days(HIST_START, HIST_END)
-    logger.info(f"Fetching FII/DII data: {HIST_START} to {HIST_END}")
+    """Fetch FII/DII data incrementally from last checkpoint."""
+    last_loaded = get_checkpoint("fii_dii")
+    if last_loaded:
+        fetch_start = last_loaded + timedelta(days=1)
+        if fetch_start > HIST_END:
+            logger.info(f"FII/DII data already up to date (through {last_loaded})")
+            return
+        logger.info(f"Fetching FII/DII data incrementally: {fetch_start} to {HIST_END}")
+    else:
+        fetch_start = HIST_START
+        logger.info(f"Fetching FII/DII data (full): {fetch_start} to {HIST_END}")
+
+    days = get_trading_days(fetch_start, HIST_END)
+    if not days:
+        logger.info("No new trading days to fetch for FII/DII")
+        return
 
     session = requests.Session()
     con = duckdb.connect(str(DB_PATH))
-    con.execute("DELETE FROM fii_dii_activity")
 
     all_dfs = []
     success = 0
@@ -145,10 +158,16 @@ def fetch_all_fii_dii():
 
     if all_dfs:
         combined = pd.concat(all_dfs, ignore_index=True)
+        # Delete any overlapping dates to avoid duplicates
+        min_new = combined['trade_date'].min()
+        con.execute("DELETE FROM fii_dii_activity WHERE trade_date >= ?", [min_new])
         con.execute("INSERT INTO fii_dii_activity SELECT * FROM combined")
-        logger.info(f"✅ Loaded FII/DII data: {success} days, {len(combined)} rows")
+        total = con.execute("SELECT COUNT(*) FROM fii_dii_activity").fetchone()[0]
+        max_date = combined['trade_date'].max()
+        set_checkpoint("fii_dii", max_date, total)
+        logger.info(f"✅ Loaded FII/DII data: {success} new days, {len(combined)} rows (total: {total:,})")
     else:
-        logger.warning("No FII/DII data fetched!")
+        logger.warning("No new FII/DII data fetched (holidays?)")
 
     con.close()
 

@@ -33,34 +33,39 @@ def main():
     print()
 
     # Step 1: Init DB
-    print("📦 Step 1/4: Initializing DuckDB...")
+    print("📦 Step 1/5: Initializing DuckDB...")
     from db.init_db import init_db
     init_db()
     print()
 
-    # Step 2: Download NSE bhav copies
-    print("📥 Step 2/4: Downloading NSE F&O bhav copies...")
-    print("   This downloads ~500 files from NSE archives.")
-    print("   Estimated time: 30-60 minutes (rate limited)")
-    print("   Files already downloaded will be skipped.")
+    # Step 2: Show current checkpoint status
+    print("📋 Step 2/5: Checking data checkpoints...")
+    from db.checkpoint import print_checkpoints
+    print_checkpoints()
+    print()
+
+    # Step 3: Download NSE bhav copies
+    print("📥 Step 3/5: Downloading NSE F&O bhav copies...")
+    print("   Already downloaded files will be skipped.")
     print()
     from data.downloader import download_all_bhav_copies, load_bhav_copies_to_db
     from config.settings import HIST_START, HIST_END
     download_all_bhav_copies(HIST_START, HIST_END)
     print()
-    print("   Parsing bhav copies into DuckDB...")
+    print("   Parsing new bhav copies into DuckDB...")
     load_bhav_copies_to_db()
     print()
 
-    # Step 3: Global data
-    print("🌍 Step 3/4: Fetching global data (yfinance)...")
+    # Step 4: Global data
+    print("🌍 Step 4/5: Fetching global data (yfinance)...")
+    print("   Only new dates will be fetched.")
     from data.global_fetcher import main as fetch_global
     fetch_global()
     print()
 
-    # Step 4: FII/DII
-    print("🏦 Step 4/4: Fetching FII/DII data from NSE...")
-    print("   Estimated time: 20-30 minutes (rate limited)")
+    # Step 5: FII/DII
+    print("🏦 Step 5/5: Fetching FII/DII data from NSE...")
+    print("   Only new dates will be fetched.")
     from data.fii_dii_fetcher import main as fetch_fii_dii
     fetch_fii_dii()
     print()
@@ -116,6 +121,11 @@ def print_summary():
         print("    No option data yet")
 
     con.close()
+
+    print()
+    print("📋 Data Checkpoints:")
+    from db.checkpoint import print_checkpoints
+    print_checkpoints()
 
     print()
     print("💡 Next: Run feature engineering (Day 2)")

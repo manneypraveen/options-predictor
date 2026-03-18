@@ -222,6 +222,14 @@ CREATE TABLE IF NOT EXISTS feature_table (
     PRIMARY KEY (trade_date, symbol)
 );
 
+-- ─── Data Checkpoint (tracks last successful fetch per source) ───
+CREATE TABLE IF NOT EXISTS data_checkpoint (
+    source           VARCHAR PRIMARY KEY,    -- bhav_copy, global_data, index_ohlcv, india_vix, fii_dii
+    last_date        DATE NOT NULL,          -- last date with data successfully loaded
+    rows_loaded      BIGINT DEFAULT 0,
+    updated_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 -- ─── Trade Log (for live trading phase) ───
 CREATE TABLE IF NOT EXISTS trade_log (
     trade_date           DATE NOT NULL,

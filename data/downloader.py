@@ -36,6 +36,7 @@ from config.settings import (
     NSE_HEADERS, NSE_FO_SYMBOLS, BSE_FO_SYMBOLS,
     NSE_BHAV_URL_TEMPLATE,
 )
+from db.checkpoint import get_checkpoint, set_checkpoint
 
 # ─── NSE holidays (major ones — add more as needed) ───
 # The downloader skips weekends automatically.
@@ -265,19 +266,21 @@ def parse_bhav_csv(csv_path: Path, trade_date: date) -> pd.DataFrame | None:
 
 
 def load_bhav_copies_to_db():
-    """Parse all downloaded bhav copy CSVs and load into DuckDB."""
+    """Parse downloaded bhav copy CSVs and load into DuckDB (incremental)."""
     csv_files = sorted(BHAV_DIR.glob("fo*bhav.csv"))
     if not csv_files:
         logger.error("No bhav copy CSVs found. Run download first.")
         return
 
-    logger.info(f"Parsing {len(csv_files)} bhav copy files...")
+    # Check checkpoint — only parse files after the last loaded date
+    last_loaded = get_checkpoint("bhav_copy")
+    if last_loaded:
+        logger.info(f"Checkpoint: bhav_copy data available up to {last_loaded}")
+
     con = duckdb.connect(str(DB_PATH))
 
-    # Clear existing raw data
-    con.execute("DELETE FROM raw_bhav_copy WHERE source = 'NSE'")
-
     all_dfs = []
+    skipped = 0
     for csv_path in tqdm(csv_files, desc="Parsing bhav copies"):
         # Extract date from filename: fo01FEB2024bhav.csv
         fname = csv_path.stem  # fo01FEB2024bhav
@@ -288,27 +291,43 @@ def load_bhav_copies_to_db():
             logger.warning(f"Can't parse date from {fname}, skipping")
             continue
 
+        # Skip dates already loaded
+        if last_loaded and trade_date <= last_loaded:
+            skipped += 1
+            continue
+
         df = parse_bhav_csv(csv_path, trade_date)
         if df is not None and not df.empty:
             all_dfs.append(df)
 
+    if skipped:
+        logger.info(f"Skipped {skipped} already-loaded files (up to {last_loaded})")
+
     if not all_dfs:
-        logger.error("No data parsed from any file!")
+        count = con.execute("SELECT COUNT(*) FROM raw_bhav_copy").fetchone()[0]
+        logger.info(f"No new bhav data to load. Total rows in DB: {count:,}")
+        con.close()
         return
 
     combined = pd.concat(all_dfs, ignore_index=True)
     logger.info(
-        f"Total rows: {len(combined):,} | "
+        f"New rows: {len(combined):,} | "
         f"Date range: {combined['trade_date'].min()} to {combined['trade_date'].max()} | "
         f"Symbols: {combined['symbol'].unique().tolist()}"
     )
 
+    # Delete any existing data for these new dates (avoid duplicates on re-run)
+    min_new = combined['trade_date'].min()
+    con.execute("DELETE FROM raw_bhav_copy WHERE source = 'NSE' AND trade_date >= ?", [min_new])
+
     # Insert into DuckDB
     con.execute("INSERT INTO raw_bhav_copy SELECT * FROM combined")
 
-    # Verify
-    count = con.execute("SELECT COUNT(*) FROM raw_bhav_copy").fetchone()[0]
-    logger.info(f"✅ Loaded {count:,} rows into raw_bhav_copy")
+    # Update checkpoint
+    max_date = combined['trade_date'].max()
+    total = con.execute("SELECT COUNT(*) FROM raw_bhav_copy").fetchone()[0]
+    set_checkpoint("bhav_copy", max_date, total)
+    logger.info(f"✅ Loaded {len(combined):,} new rows into raw_bhav_copy (total: {total:,})")
 
     # Quick stats
     stats = con.execute("""
